@@ -174,7 +174,7 @@ function initJourneyPanel(){
   const routeOverlay=document.createElement('div');routeOverlay.className='journey-route-overlay';routeOverlay.hidden=true;routeOverlay.innerHTML='<form class="journey-route-dialog" role="dialog" aria-modal="true" aria-labelledby="journeyRouteTitle"><h3 id="journeyRouteTitle">Classify Messenger conversation</h3><p id="journeyRouteDescription">Identify this Facebook sender and choose how future messages should be handled.</p><label for="journeyRouteName">Facebook name<input id="journeyRouteName" type="text" maxlength="180" placeholder="Enter the name shown in Messenger" required autocomplete="off"></label><label>Conversation type</label><div class="journey-route-choices"><label><input type="radio" name="journeyRouteChoice" value="sales" required>Sales<small>Luna–Terra enabled</small></label><label><input type="radio" name="journeyRouteChoice" value="service">Service<small>Admin-written replies; no AI</small></label></div><p class="journey-route-error" id="journeyRouteError" role="alert"></p><div class="journey-route-actions"><button type="button" id="journeyRouteCancel">Cancel</button><button type="submit" id="journeyRouteSave">Save Classification</button></div></form>';document.body.appendChild(routeOverlay);
   const routeForm=routeOverlay.querySelector('form'),routeName=routeOverlay.querySelector('#journeyRouteName'),routeError=routeOverlay.querySelector('#journeyRouteError'),routeSave=routeOverlay.querySelector('#journeyRouteSave');
   let routeRequest=0,routeDetails=null,routeKind='sales',routeSaving=false;
-  function renderRouteButton(){if(!routeDetails)return;routeButton.disabled=false;routeButton.dataset.route=routeKind;routeButton.textContent=routeKind==='unclassified'?'Needs Classification':routeKind==='service'?'Service · Change':'Sales · Change';panel.dataset.messageRoute=routeKind;linkExistingButton.hidden=!routeDetails.facebook_sender_id||panel.dataset.stage!=='inquiry';syncRouteReplyEditor();}
+  function renderRouteButton(){if(!routeDetails)return;routeButton.disabled=false;routeButton.dataset.route=routeKind;routeButton.textContent=routeKind==='unclassified'?'Needs Classification':routeKind==='service'?'Service · Change':'Sales · Change';panel.dataset.messageRoute=routeKind;syncRouteReplyEditor();}
   function showRouteDialog(){if(!routeDetails||routeSaving)return;routeError.textContent='';routeName.value=String(routeDetails.facebook_name||'').trim();routeForm.querySelectorAll('input[name="journeyRouteChoice"]').forEach(input=>{input.checked=input.value===routeKind;});routeOverlay.hidden=false;routeName.focus();}
   routeButton.addEventListener('click',showRouteDialog);
   routeOverlay.querySelector('#journeyRouteCancel').addEventListener('click',()=>{if(!routeSaving)routeOverlay.hidden=true;});
@@ -206,69 +206,6 @@ function initJourneyPanel(){
     }catch(error){routeError.textContent=error.message||'Unable to save classification.';}
     finally{routeSaving=false;routeSave.disabled=false;routeSave.textContent='Save Classification';}
   });
-  /*   Link a new Messenger sender to a matching historical parent inquiry */
-  const linkExistingButton=document.createElement('button');linkExistingButton.type='button';linkExistingButton.id='journeyLinkExistingButton';linkExistingButton.textContent='Link Existing Parent';linkExistingButton.hidden=true;routeForm.querySelector('.journey-route-actions').prepend(linkExistingButton);
-  const linkStyle=document.createElement('style');linkStyle.textContent='#journeyLinkExistingButton{margin-right:auto!important;background:#eef5f1!important;color:#315c48!important;border:1px solid #bad1c3!important}#journeyLinkExistingButton[hidden],.journey-link-overlay[hidden]{display:none!important}.journey-link-overlay .journey-route-dialog{width:min(510px,96vw)}.journey-link-search{display:flex;gap:8px;margin:12px 0}.journey-link-search input{flex:1;min-width:0;padding:10px;border:1px solid #b9d1c4;border-radius:9px;font-size:13px}.journey-link-search button,.journey-link-choice{border:1px solid #b9d1c4;border-radius:9px;background:#f2f8f4;color:#315b48;padding:9px 12px;cursor:pointer;font-weight:700}.journey-link-results{max-height:250px;overflow:auto;display:grid;gap:8px;margin:9px 0}.journey-link-choice{text-align:left;width:100%;display:flex;flex-direction:column;gap:4px;background:white}.journey-link-choice[aria-pressed="true"]{background:#eaf6ee;border-color:#428966}.journey-link-choice small{font-size:11px;color:#64796b;font-weight:500}.journey-link-picked{padding:11px;background:#f1f8f3;border-radius:9px;border:1px solid #c9e0d0;font-size:12px;line-height:1.5}.journey-link-picked[hidden]{display:none!important}.journey-link-overlay .journey-route-actions{margin-top:14px}.journey-link-overlay .journey-route-actions button:disabled{opacity:.5;cursor:default}';document.head.appendChild(linkStyle);
-  const linkOverlay=document.createElement('div');linkOverlay.className='journey-route-overlay journey-link-overlay';linkOverlay.hidden=true;
-  linkOverlay.innerHTML='<div class="journey-route-dialog" role="dialog" aria-modal="true" aria-labelledby="journeyLinkTitle"><h3 id="journeyLinkTitle">Link to an existing parent</h3><p>Search for the parent already in Ads Journey. Select the correct record from the same branch before transferring this new Messenger conversation.</p><form class="journey-link-search" id="journeyLinkSearchForm"><input id="journeyLinkQuery" type="search" placeholder="Search parent name or Facebook profile" autocomplete="off" required><button type="submit">Search</button></form><p class="journey-route-error" id="journeyLinkError" role="alert"></p><div class="journey-link-results" id="journeyLinkResults" role="region" aria-label="Matching existing inquiries"></div><div class="journey-link-picked" id="journeyLinkPicked" hidden></div><div class="journey-route-actions"><button type="button" id="journeyLinkCancel">Back</button><button type="button" id="journeyLinkConfirm" disabled>Link Messenger Conversation</button></div></div>';
-  document.body.appendChild(linkOverlay);
-  const linkQuery=linkOverlay.querySelector('#journeyLinkQuery'),linkResults=linkOverlay.querySelector('#journeyLinkResults'),linkError=linkOverlay.querySelector('#journeyLinkError'),linkPicked=linkOverlay.querySelector('#journeyLinkPicked'),linkConfirm=linkOverlay.querySelector('#journeyLinkConfirm');
-  let linkSelected=null,linkSaving=false,linkRequest=0;
-  function closeLinkDialog(){if(linkSaving)return;linkOverlay.hidden=true;routeOverlay.hidden=false;}
-  function openLinkDialog(){
-    if(!routeDetails||!routeDetails.facebook_sender_id||panel.dataset.stage!=='inquiry')return;
-    routeOverlay.hidden=true;linkOverlay.hidden=false;linkSelected=null;linkConfirm.disabled=true;linkPicked.hidden=true;linkError.textContent='';linkResults.textContent='';linkQuery.value=String(routeDetails.facebook_name||'').trim();linkQuery.focus();
-    if(linkQuery.value)void searchExistingParents();
-  }
-  linkExistingButton.addEventListener('click',openLinkDialog);
-  linkOverlay.querySelector('#journeyLinkCancel').addEventListener('click',closeLinkDialog);
-  linkOverlay.addEventListener('keydown',event=>{if(event.key==='Escape'&&!linkSaving){event.preventDefault();closeLinkDialog();}});
-  linkOverlay.querySelector('#journeyLinkSearchForm').addEventListener('submit',event=>{event.preventDefault();void searchExistingParents();});
-  async function searchExistingParents(){
-    const query=linkQuery.value.trim(),request=++linkRequest,sourceInquiryId=Number(routeDetails?.ad_inquiry_id)||0,sourceFranchiseId=Number(demo.franchiseId)||0;
-    linkSelected=null;linkConfirm.disabled=true;linkPicked.hidden=true;linkError.textContent='';linkResults.textContent='Searching…';
-    if(!query||!sourceFranchiseId){linkResults.textContent='Enter a parent name to search.';return;}
-    try{
-      const response=await fetch(API+'/ad_journey_search?query='+encodeURIComponent(query),{headers:{Authorization:'Bearer '+journeyToken},cache:'no-store'});
-      const data=await response.json().catch(()=>({}));
-      if(!response.ok)throw Error(data.message||data.error||'Could not search existing inquiries.');
-      if(request!==linkRequest||linkOverlay.hidden||Number(routeDetails?.ad_inquiry_id)!==sourceInquiryId)return;
-      const matches=(Array.isArray(data.results)?data.results:[]).filter(item=>{
-        const inquiry=item.inquiry||{},journey=item.journey||{};
-        return Number(inquiry.id)!==sourceInquiryId&&Number(inquiry.franchise_id||journey.franchise_id)===sourceFranchiseId&&!String(inquiry.facebook_sender_id||'').trim()&&!journey.is_closed&&Number(journey.id)>0;
-      }).slice(0,20);
-      linkResults.textContent='';
-      if(!matches.length){linkResults.textContent='No eligible existing inquiries found in this branch. Try another name or Facebook profile.';return;}
-      for(const item of matches){
-        const inquiry=item.inquiry||{},journey=item.journey||{};
-        const button=document.createElement('button');button.type='button';button.className='journey-link-choice';button.setAttribute('aria-pressed','false');
-        const name=document.createElement('strong');name.textContent=String(inquiry.facebook_name||'Unknown parent');
-        const detail=document.createElement('small');detail.textContent='Inquiry #'+inquiry.id+' · '+String(journey.current_stage||'Inquiry').replace(/_/g,' ')+' · '+String(journey.current_status||'Active').replace(/_/g,' ');
-        button.append(name,detail);
-        button.addEventListener('click',()=>{
-          linkSelected={inquiryId:Number(inquiry.id),journeyId:Number(journey.id),name:String(inquiry.facebook_name||'Unknown parent'),franchiseId:Number(inquiry.franchise_id||journey.franchise_id)};
-          linkResults.querySelectorAll('.journey-link-choice').forEach(other=>other.setAttribute('aria-pressed',String(other===button)));
-          linkPicked.hidden=false;linkPicked.textContent='Selected: '+linkSelected.name+' (Inquiry #'+linkSelected.inquiryId+'). The new Messenger messages will join this parent’s existing journey. The temporary new card will close.';linkConfirm.disabled=false;linkError.textContent='';
-        });
-        linkResults.appendChild(button);
-      }
-    }catch(error){if(request===linkRequest){linkResults.textContent='';linkError.textContent=error.message||'Search failed.';}}
-  }
-  linkConfirm.addEventListener('click',async ()=>{
-    const selected=linkSelected,sourceInquiryId=Number(routeDetails?.ad_inquiry_id)||0,sourceJourneyId=Number(demo.journeyId)||0;
-    if(linkSaving||!selected||!sourceInquiryId||!sourceJourneyId||panel.dataset.stage!=='inquiry'||Number(demo.franchiseId)!==selected.franchiseId)return;
-    if(!window.confirm('Link this new Messenger conversation to '+selected.name+' (Inquiry #'+selected.inquiryId+')? This transfers its messages and closes the temporary card.'))return;
-    linkSaving=true;linkConfirm.disabled=true;linkConfirm.textContent='Linking…';linkError.textContent='';
-    try{
-      const response=await fetch(API+'/ad_messenger_link_existing',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+journeyToken},body:JSON.stringify({source_inquiry_id:sourceInquiryId,target_inquiry_id:selected.inquiryId})});
-      const data=await response.json().catch(()=>({}));
-      if(!response.ok||data.success!==true)throw Error(data.message||data.error||'Unable to link existing inquiry.');
-      linkOverlay.hidden=true;routeOverlay.hidden=true;
-      window.location.reload();
-    }catch(error){linkError.textContent=error.message||'Link failed.';linkConfirm.disabled=false;}
-    finally{linkSaving=false;linkConfirm.textContent='Link Messenger Conversation';}
-  });
-  window.addEventListener('ads-messenger-route-updated',()=>{linkExistingButton.hidden=!routeDetails?.facebook_sender_id||panel.dataset.stage!=='inquiry';});
   /*   conversation and journey history switcher*/
   const rightColumn=document.querySelector('#journeyPanel .journey-history-scroll');
   const historySection=rightColumn.querySelector('.journey-timeline-section');
