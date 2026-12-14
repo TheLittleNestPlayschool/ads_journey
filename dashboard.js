@@ -14,6 +14,7 @@ const USER_KEY='ads_journey_user';
 const FILTER_KEY='ads_journey_franchise_filter';
 /*   Network-wide parent reply attention, independent of franchise selection*/
 const REPLY_ATTENTION_ENDPOINT='/ai_reply_attention';
+const ROUTE_GET_ENDPOINT='/ad_messenger_route_get';
 const token=localStorage.getItem(TOKEN_KEY);
 if(!token)window.location.replace('index.html');
 const userName=document.getElementById('userName');
@@ -37,6 +38,7 @@ let enrollmentSummary=null;
 let enrollmentSummaryRequest=0;
 let franchiseJourneyStats=new Map();
 let replyAttentionByJourney=new Map(),replyAttentionBusy=false,replyAttentionSignature='',replyAttentionFailureLogged=false;
+let needsClassificationByJourney=new Map(),classificationCache=new Map(),classificationRequest=0;
 window.adsReplyAttentionByJourney=replyAttentionByJourney;
 let currentEventId=null;
 let journeySyncTimer=null;
@@ -128,24 +130,51 @@ function resolvedAttentionStage(item){const journey=boardJourneys.find(row=>Numb
 function isStage1bFollowupAttention(item){return Number(item?.ai_trigger_event_id)>0&&resolvedAttentionStage(item)==='inquiry-follow-up-pending';}
 function attentionCardLabel(item){const count=Number(item?.unanswered_count)||0;return isStage1bFollowupAttention(item)?'● FOLLOW-UP READY':'● PARENT REPLY NEEDED'+(count>1?' · '+count+' MESSAGES':'');}
 function stageAttentionCount(stage){if(stage==='followup'){const ids=new Set(boardJourneys.filter(isStage4Due).map(j=>Number(j.id)));replyAttentionByJourney.forEach(item=>{if(resolvedAttentionStage(item)==='followup')ids.add(Number(item.ad_journey_id));});return ids.size;}return [...replyAttentionByJourney.values()].filter(item=>resolvedAttentionStage(item)===stage).length;}
+/*   Stage 1 classification attention shares the existing green reply attention visual language*/
+async function refreshStage1Classification(){
+  const request=++classificationRequest,now=Date.now();
+  const cards=[...document.querySelectorAll('.journey-column[data-stage="inquiry"] .journey-card[data-journey-id]')].map(card=>({journeyId:Number(card.dataset.journeyId)||0,inquiryId:Number(card.dataset.inquiryId)||0,franchiseId:Number(card.dataset.franchiseId)||0})).filter(item=>item.journeyId&&item.inquiryId);
+  const needed=await Promise.all(cards.map(async item=>{
+    const cached=classificationCache.get(item.inquiryId);
+    if(cached&&now-cached.checkedAt<30000)return{...item,needsClassification:cached.needsClassification};
+    try{
+      const response=await fetch(API_BASE_URL+ROUTE_GET_ENDPOINT+'?ad_inquiry_id='+encodeURIComponent(item.inquiryId),{cache:'no-store',headers:{Authorization:'Bearer '+token}});
+      if(!response.ok)throw Error('Classification lookup HTTP '+response.status);
+      const data=await response.json();
+      const value=data.message_route==='unclassified'||data.needs_classification===true;
+      classificationCache.set(item.inquiryId,{checkedAt:Date.now(),needsClassification:value});
+      return{...item,needsClassification:value};
+    }catch(error){
+      if(!cached)console.warn('Classification lookup unavailable for inquiry '+item.inquiryId,error);
+      return{...item,needsClassification:cached?.needsClassification===true};
+    }
+  }));
+  if(request!==classificationRequest)return;
+  needsClassificationByJourney=new Map(needed.filter(item=>item.needsClassification).map(item=>[item.journeyId,item]));
+  renderStageReplyAttention();renderCardReplyAttention();
+}
+window.addEventListener('ads-messenger-route-updated',()=>{classificationCache.clear();void refreshStage1Classification();});
 function renderStageReplyAttention(){
   document.querySelectorAll('.journey-column').forEach(column=>{
     const stage=column.dataset.stage,header=column.querySelector('header');if(!header)return;
-    const count=stageAttentionCount(stage);let button=header.querySelector('.stage-reply-attention');
-    if(!button){button=document.createElement('button');button.type='button';button.className='stage-reply-attention';button.addEventListener('click',event=>{event.stopPropagation();openReplyAttentionStage(stage);});header.appendChild(button);}
-    header.classList.toggle('has-parent-replies',count>0);button.hidden=!count;button.textContent=['inquiry-follow-up-pending','followup'].includes(stage)?count+' NEED ATTENTION':count+' NEED '+(count===1?'REPLY':'REPLIES');
-    button.title=stage==='followup'?count+' Stage 4 journey'+(count===1?'':'s')+' needing admin attention — open oldest':stage==='inquiry-follow-up-pending'?count+' Stage 1B conversation'+(count===1?'':'s')+' needing attention — open oldest':count+' unanswered parent '+(count===1?'conversation':'conversations')+' across selected franchises — open oldest';
+    const classificationCount=stage==='inquiry'?needsClassificationByJourney.size:0;
+    const count=classificationCount||stageAttentionCount(stage);let button=header.querySelector('.stage-reply-attention');
+    if(!button){button=document.createElement('button');button.type='button';button.className='stage-reply-attention';button.addEventListener('click',event=>{event.stopPropagation();if(stage==='inquiry'&&needsClassificationByJourney.size){const first=needsClassificationByJourney.values().next().value;if(first)window.dispatchEvent(new CustomEvent('open-attention-journey',{detail:{journeyId:first.journeyId,franchiseId:first.franchiseId}}));return;}void openReplyAttentionStage(stage);});header.appendChild(button);}
+    header.classList.toggle('has-parent-replies',count>0);button.hidden=!count;
+    button.textContent=classificationCount?classificationCount+' NEED CLASSIFICATION':(['inquiry-follow-up-pending','followup'].includes(stage)?count+' NEED ATTENTION':count+' NEED '+(count===1?'REPLY':'REPLIES'));
+    button.title=classificationCount?classificationCount+' Stage 1 conversation'+(classificationCount===1?'':'s')+' awaiting Sales or Service classification — open first':stage==='followup'?count+' Stage 4 journey'+(count===1?'':'s')+' needing admin attention — open oldest':stage==='inquiry-follow-up-pending'?count+' Stage 1B conversation'+(count===1?'':'s')+' needing attention — open oldest':count+' unanswered parent '+(count===1?'conversation':'conversations')+' across selected franchises — open oldest';
   });
 }
 function renderCardReplyAttention(){
   document.querySelectorAll('.journey-card[data-journey-id]').forEach(card=>{
+    const needsClassification=card.closest('.journey-column')?.dataset.stage==='inquiry'&&needsClassificationByJourney.has(Number(card.dataset.journeyId));
     const attention=replyAttentionByJourney.get(Number(card.dataset.journeyId));
     const stage4Due=card.dataset.stage4Due==='true';
-    card.classList.toggle('parent-reply-needed',Boolean(attention)||stage4Due);
+    card.classList.toggle('parent-reply-needed',Boolean(needsClassification)||Boolean(attention)||stage4Due);
     let badge=card.querySelector('.parent-reply-banner');
-    if(!attention&&!stage4Due){badge?.remove();return;}
+    if(!needsClassification&&!attention&&!stage4Due){badge?.remove();return;}
     if(!badge){badge=document.createElement('div');badge.className='parent-reply-banner';card.prepend(badge);}
-    badge.textContent=attention?attentionCardLabel(attention):'● FOLLOW-UP DUE';
+    badge.textContent=needsClassification?'● NEEDS CLASSIFICATION':attention?attentionCardLabel(attention):'● FOLLOW-UP DUE';
   });
 }
 async function openReplyAttentionStage(stage){
@@ -281,7 +310,7 @@ function renderBoard(journeys){
     if(stage==='followup'&&count){count.title=`${rows.length} Stage 4 journeys`;count.setAttribute('aria-label',`${rows.length} Stage 4 journeys`);}
   });
   updateSummaryCounts();
-  renderStageReplyAttention();renderCardReplyAttention();window.dispatchEvent(new Event('ads-reply-attention-routing-refresh'));
+  renderStageReplyAttention();renderCardReplyAttention();void refreshStage1Classification();window.dispatchEvent(new Event('ads-reply-attention-routing-refresh'));
 }
 function compareStageJourneys(stage,a,b){
   const inquiryA=a._ad_inquiry||{},inquiryB=b._ad_inquiry||{};
