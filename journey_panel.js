@@ -201,11 +201,31 @@ function initJourneyPanel(){
       const data=await response.json().catch(()=>({}));
       if(!response.ok||data.success!==true)throw Error(data.message||data.error||'Could not save classification.');
       if(Number(demo.journeyId)!==journeyId||Number(panel.dataset.inquiryId)!==inquiryId)return;
+      const previousRoute=routeKind;
       routeDetails={...routeDetails,facebook_name:name,message_route:choice,needs_classification:false};routeKind=choice;renderRouteButton();setJourneyHeaderDetails({facebook_name:name});routeOverlay.hidden=true;
       window.dispatchEvent(new CustomEvent('ads-messenger-route-updated',{detail:{journeyId,inquiryId,messageRoute:choice,facebookName:name}}));
+      /*   A newly classified Sales conversation must process its existing parent message. */
+      if(choice==='sales'&&previousRoute!=='sales')void processClassifiedSalesMessage(journeyId,inquiryId);
     }catch(error){routeError.textContent=error.message||'Unable to save classification.';}
     finally{routeSaving=false;routeSave.disabled=false;routeSave.textContent='Save Classification';}
   });
+  async function processClassifiedSalesMessage(journeyId,inquiryId){
+    try{
+      const response=await fetch(AI_PROCESS_ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+journeyToken},body:JSON.stringify({ad_journey_id:journeyId})});
+      const envelope=await response.json().catch(()=>({})),data=envelope?.api_response||envelope;
+      if(!response.ok||data?.success===false)throw Error(data?.message||data?.error||'Luna–Terra processing request failed (HTTP '+response.status+').');
+      window.dispatchEvent(new Event('ads-reply-attention-refresh-request'));
+      if(Number(demo.journeyId)===journeyId&&Number(conversationInquiryId)===inquiryId&&panel.classList.contains('open')){
+        conversationFingerprint='';
+        if(conversationLoading)conversationReloadQueued=true;else void loadMessengerConversation(inquiryId,false);
+      }
+    }catch(error){
+      console.warn('Luna–Terra could not process the newly classified Sales conversation:',error);
+      if(Number(demo.journeyId)===journeyId&&panel.classList.contains('open')){
+        routeButton.title='Sales saved, but Luna–Terra could not prepare a reply: '+(error.message||'Unknown error');
+      }
+    }
+  }
   /*   conversation and journey history switcher*/
   const rightColumn=document.querySelector('#journeyPanel .journey-history-scroll');
   const historySection=rightColumn.querySelector('.journey-timeline-section');
