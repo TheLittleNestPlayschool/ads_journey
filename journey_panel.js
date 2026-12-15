@@ -210,24 +210,33 @@ function initJourneyPanel(){
     finally{routeSaving=false;routeSave.disabled=false;routeSave.textContent='Save Classification';}
   });
   async function processClassifiedSalesMessage(journeyId,inquiryId){
-    /*   Show the existing animated bird immediately while the first Sales reply is prepared. */
-    firstSalesAiPending={journeyId,inquiryId,startedAt:Date.now()};
-    conversationFingerprint='';
-    if(conversationLoading)conversationReloadQueued=true;else void loadMessengerConversation(inquiryId,false);
+    const isCurrent=()=>Number(demo.journeyId)===journeyId&&Number(conversationInquiryId)===inquiryId&&panel.classList.contains('open');
+    let startedAi=false;
     try{
-      const response=await fetch(AI_PROCESS_ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+journeyToken},body:JSON.stringify({ad_journey_id:journeyId})});
-      const envelope=await response.json().catch(()=>({})),data=envelope?.api_response||envelope;
-      if(!response.ok||data?.success===false)throw Error(data?.message||data?.error||'Luna–Terra processing request failed (HTTP '+response.status+').');
-      window.dispatchEvent(new Event('ads-reply-attention-refresh-request'));
-      if(Number(demo.journeyId)===journeyId&&Number(conversationInquiryId)===inquiryId&&panel.classList.contains('open')){
+      /*   Existing conversations may already have a reply; do not restart AI or show the bird for answered messages. */
+      const check=await fetch(API+'/ad_messenger_conversation?ad_inquiry_id='+encodeURIComponent(inquiryId),{headers:{Authorization:'Bearer '+journeyToken},cache:'no-store'});
+      if(!check.ok)throw Error('Unable to verify the latest parent message (HTTP '+check.status+').');
+      const history=await check.json();
+      const messages=Array.isArray(history.messages)?history.messages:(Array.isArray(history.messages?.items)?history.messages.items:(Array.isArray(history.messages?.records)?history.messages.records:[]));
+      const timestamp=item=>Number(item.message_timestamp||item.created_at)||0;
+      const lastParent=messages.filter(item=>item.direction==='inbound').sort((a,b)=>timestamp(b)-timestamp(a)||(Number(b.id)||0)-(Number(a.id)||0))[0];
+      const lastReply=messages.filter(item=>item.direction==='outbound'||item.direction==='outgoing').sort((a,b)=>timestamp(b)-timestamp(a)||(Number(b.id)||0)-(Number(a.id)||0))[0];
+      if(!lastParent||lastReply&&timestamp(lastReply)>=timestamp(lastParent))return;
+      if(isCurrent()){
+        startedAi=true;firstSalesAiPending={journeyId,inquiryId,startedAt:Date.now()};
         conversationFingerprint='';
         if(conversationLoading)conversationReloadQueued=true;else void loadMessengerConversation(inquiryId,false);
       }
+      const response=await fetch(AI_PROCESS_ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+journeyToken},body:JSON.stringify({ad_journey_id:journeyId})});
+      const envelope=await response.json().catch(()=>({})),data=envelope?.api_response||envelope;
+      if(!response.ok||data?.success===false)throw Error(data?.message||data?.error||'Luna–Terra processing request failed (HTTP '+response.status+').');
     }catch(error){
-      if(firstSalesAiPending?.journeyId===journeyId&&firstSalesAiPending?.inquiryId===inquiryId)firstSalesAiPending=null;
       console.warn('Luna–Terra could not process the newly classified Sales conversation:',error);
-      if(Number(demo.journeyId)===journeyId&&panel.classList.contains('open')){
-        routeButton.title='Sales saved, but Luna–Terra could not prepare a reply: '+(error.message||'Unknown error');
+      if(isCurrent())routeButton.title='Sales saved, but Luna–Terra could not prepare a reply: '+(error.message||'Unknown error');
+    }finally{
+      if(firstSalesAiPending?.journeyId===journeyId&&firstSalesAiPending?.inquiryId===inquiryId)firstSalesAiPending=null;
+      if(isCurrent()){
+        if(startedAi)window.dispatchEvent(new Event('ads-reply-attention-refresh-request'));
         conversationFingerprint='';
         if(conversationLoading)conversationReloadQueued=true;else void loadMessengerConversation(inquiryId,false);
       }
@@ -843,7 +852,7 @@ function initJourneyPanel(){
     const row=document.createElement('div');row.className='journey-message-row outgoing ai-draft-row';row.dataset.aiTurnId=String(attention.ai_turn_id||0);
     const bubble=document.createElement('div');bubble.className='journey-message-bubble ai-draft-bubble';
     if(waiting&&aiBirdStages.has(panel.dataset.stage)&&!attention.ai_discarded&&['pending','processing'].includes(String(attention.ai_processing_status||'pending'))){const bird=aiBusyOverlay.querySelector('.journey-ai-bird-stage')?.cloneNode(true);if(bird){bird.classList.add('ai-draft-bird');bubble.appendChild(bird);}}
-    const title=document.createElement('div');title.className='ai-draft-title';title.textContent=waiting?(attention.ai_discarded?'AI suggestion deleted · Parent still needs a reply':attention.local_first_message?'Luna–Terra · Preparing your first suggested reply…':'Luna–Terra · Preparing updated suggestion…'):'✦ Luna–Terra Suggested Reply · NOT SENT';bubble.appendChild(title);
+    const title=document.createElement('div');title.className='ai-draft-title';title.textContent=waiting?(attention.ai_discarded?'AI suggestion deleted · Parent still needs a reply':attention.local_first_message?'Luna–Terra · Preparing your suggested reply…':'Luna–Terra · Preparing updated suggestion…'):'✦ Luna–Terra Suggested Reply · NOT SENT';bubble.appendChild(title);
     if(!waiting){
       const id=Number(attention.ai_turn_id)||0;
       if(inlineAiDraft.turnId!==id)inlineAiDraft={turnId:id,text:String(attention.suggested_reply||'').trim(),editing:false,posting:false,busy:false,notice:''};
