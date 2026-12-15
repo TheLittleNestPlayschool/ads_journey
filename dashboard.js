@@ -125,6 +125,33 @@ async function fetchLatestJourneyEventId(){const response=await fetch(`${API_BAS
 async function initializeJourneySync(){try{currentEventId=await fetchLatestJourneyEventId();}catch(error){currentEventId=null;}if(journeySyncTimer)clearInterval(journeySyncTimer);journeySyncTimer=setInterval(checkJourneySync,5000);}
 async function checkJourneySync(){if(journeySyncChecking||document.hidden)return;journeySyncChecking=true;try{const latestEventId=await fetchLatestJourneyEventId();if(latestEventId===null)return;if(currentEventId===null){currentEventId=latestEventId;return;}if(latestEventId!==currentEventId){await loadBoard();currentEventId=latestEventId;window.dispatchEvent(new CustomEvent('journey-sync-refresh',{detail:{latestEventId}}));}}catch(error){}finally{journeySyncChecking=false;}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkJourneySync();refreshReplyAttention();}});
+/*   Meta webhooks can create new inquiries without generating a journey event. */
+let messengerBoardSyncBusy=false;
+async function checkNewMessengerInquiries(){
+  if(messengerBoardSyncBusy||document.hidden||!selectedFranchiseIds.size)return;
+  const selected=[...selectedFranchiseIds].map(Number).sort((a,b)=>a-b),selectionKey=selected.join(',');
+  messengerBoardSyncBusy=true;
+  try{
+    const params=new URLSearchParams();selected.forEach(id=>params.append('franchise_ids[]',String(id)));
+    const response=await fetch(`${API_BASE_URL}${BOARD_ENDPOINT}?${params.toString()}`,{cache:'no-store',headers:{Authorization:`Bearer ${token}`}});
+    if(!response.ok)return;
+    const data=await response.json();
+    if(selectionKey!==[...selectedFranchiseIds].map(Number).sort((a,b)=>a-b).join(','))return;
+    const journeys=(Array.isArray(data.journeys)?data.journeys:[]).filter(journey=>{
+      const status=String(journey.current_status||'').toLowerCase(),nextAt=Number(journey.next_action_at)||0;
+      return status!=='enrolled'||!nextAt||nextAt>Date.now();
+    });
+    const knownIds=new Set(boardJourneys.map(journey=>Number(journey.id)));
+    if(!journeys.some(journey=>!knownIds.has(Number(journey.id))))return;
+    boardJourneys=journeys;
+    renderBoard(boardJourneys);
+    filterPopupRows(new Set(boardJourneys.map(journey=>journeyLocation(journey))));
+  }catch(error){console.warn('New Messenger inquiry check unavailable:',error);}
+  finally{messengerBoardSyncBusy=false;}
+}
+setInterval(checkNewMessengerInquiries,10000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void checkNewMessengerInquiries();});
+
 /*   Attention includes unanswered parent messages and generated Stage 1B follow-ups.*/
 function resolvedAttentionStage(item){const journey=boardJourneys.find(row=>Number(row.id)===Number(item.ad_journey_id));return journey?normalizeStage(journey.current_stage):null;}
 function isStage1bFollowupAttention(item){return Number(item?.ai_trigger_event_id)>0&&resolvedAttentionStage(item)==='inquiry-follow-up-pending';}
