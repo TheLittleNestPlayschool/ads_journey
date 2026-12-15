@@ -197,7 +197,20 @@ function initJourneyPanel(){
     if(!name||!['sales','service'].includes(choice)){routeError.textContent='Enter the Facebook name and choose Sales or Service.';return;}
     const inquiryId=Number(routeDetails.ad_inquiry_id)||0,journeyId=Number(demo.journeyId)||0;routeSaving=true;routeSave.disabled=true;routeSave.textContent='Saving…';routeError.textContent='';
     try{
-      const response=await fetch(API+'/ad_messenger_route_save',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+journeyToken},body:JSON.stringify({facebook_page_id:String(routeDetails.facebook_page_id),facebook_sender_id:String(routeDetails.facebook_sender_id),facebook_name:name,message_route:choice})});
+      let facebookPageId=String(routeDetails.facebook_page_id||'').trim(),facebookSenderId=String(routeDetails.facebook_sender_id||panel.dataset.facebookSenderId||'').trim();
+      if(!/^\d+$/.test(facebookPageId)||!/^\d+$/.test(facebookSenderId)){
+        const detailResponse=await fetch(API+'/ad_journey_detail?journey_id='+encodeURIComponent(journeyId),{headers:{Authorization:'Bearer '+journeyToken},cache:'no-store'});
+        if(detailResponse.ok){
+          const detail=await detailResponse.json().catch(()=>({})),inquiry=detail.inquiry||{};
+          if(Number(inquiry.id)===inquiryId){
+            if(!/^\d+$/.test(facebookPageId))facebookPageId=String(inquiry.facebook_page_id||'').trim();
+            if(!/^\d+$/.test(facebookSenderId))facebookSenderId=String(inquiry.facebook_sender_id||'').trim();
+          }
+        }
+      }
+      if(!/^\d+$/.test(facebookSenderId))throw Error('Cannot classify this conversation: the Facebook sender ID is missing from its Xano inquiry record.');
+      if(!/^\d+$/.test(facebookPageId))throw Error('Cannot classify this conversation: its Facebook Page ID is missing from Xano.');
+      const response=await fetch(API+'/ad_messenger_route_save',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+journeyToken},body:JSON.stringify({facebook_page_id:facebookPageId,facebook_sender_id:facebookSenderId,facebook_name:name,message_route:choice})});
       const data=await response.json().catch(()=>({}));
       if(!response.ok||data.success!==true)throw Error(data.message||data.error||'Could not save classification.');
       if(Number(demo.journeyId)!==journeyId||Number(panel.dataset.inquiryId)!==inquiryId)return;
