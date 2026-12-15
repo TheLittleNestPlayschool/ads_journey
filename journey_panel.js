@@ -187,8 +187,7 @@ function initJourneyPanel(){
       const data=await response.json().catch(()=>({}));
       if(!response.ok)throw Error(data.message||data.error||'Could not load conversation classification.');
       if(request!==routeRequest||Number(demo.journeyId)!==journeyId||!panel.classList.contains('open'))return;
-      routeDetails=data;routeKind=String(data.message_route||'sales');renderRouteButton();
-      if(data.needs_classification)showRouteDialog();
+      routeDetails=data;routeKind=data.needs_classification?'unclassified':String(data.message_route||'sales');renderRouteButton();
     }catch(error){if(request!==routeRequest||Number(demo.journeyId)!==journeyId)return;routeButton.textContent='Routing unavailable';routeButton.title=error.message||'Could not load classification';routeButton.disabled=true;}
   }
   routeForm.addEventListener('submit',async event=>{
