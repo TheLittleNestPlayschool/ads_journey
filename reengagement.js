@@ -88,6 +88,7 @@ const viewerId=()=>{try{return Number(JSON.parse(localStorage.getItem('ads_journ
 const lockLabel=r=>{const lock=lockMap.get(Number(r.id));if(!lock)return '';const holder=Number(lock.locked_by_ad_user_id)||0,expires=Number(lock.lock_expires_at)||0;if(!holder||expires<=Date.now()||holder===viewerId())return '';const admin=lock._locked_by_ad_user||{};return 'In use · '+(admin.name||admin.full_name||(admin.first_name?[admin.first_name,admin.last_name].filter(Boolean).join(' '):'')||('Admin #'+holder));};
 const date=stamp=>stamp?new Date(Number(stamp)).toLocaleString('en-PH',{timeZone:'Asia/Manila',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'—';
 const classify=r=>r.current_status==='follow_up_sent'?'awaiting':Number(r.next_action_at)<=Date.now()?'due':'scheduled';
+const dormancyDeadline=r=>{const sent=Math.max(Number(r.stage1b_followup1_sent_at)||0,Number(r.stage1b_followup2_sent_at)||0);return sent?sent+86400000:Number(r.next_action_at)||0;};
 const keyDate=offset=>{const d=new Date(Date.now()+28800000);d.setUTCDate(d.getUTCDate()-offset);return d.toLocaleDateString('en-US',{timeZone:'UTC',month:'short',day:'numeric'});};
 function positionQueue(){if(modal.classList.contains('re-detail-mode'))return;const col=document.querySelector('.journey-column[data-stage="awaiting_outcome"]')||document.querySelector('.journey-column[data-stage="awaiting-outcome"]')||[...document.querySelectorAll('.journey-column')][3];if(!col)return;const rect=col.getBoundingClientRect();modal.style.setProperty('--re-left',Math.max(6,rect.left)+'px');modal.style.setProperty('--re-top',Math.max(6,rect.top)+'px');modal.style.setProperty('--re-width',rect.width+'px');modal.style.setProperty('--re-height',Math.min(rect.height,innerHeight-rect.top-6)+'px');}
 window.addEventListener('resize',positionQueue);
@@ -114,8 +115,8 @@ const counts=data.daily_moved_counts||{};
 daily.innerHTML=Array.from({length:6},(_,i)=>'<div><small>'+keyDate(5-i)+'</small><strong>'+e(counts[String(i)]??0)+'</strong></div>').join('');
 renderList();
 }
-const hasParentReply=r=>Number(window.adsReplyAttentionByJourney?.get(Number(r.id))?.unanswered_count)>0;
-const hasReadyFollowup=r=>{const item=window.adsReplyAttentionByJourney?.get(Number(r.id));return Number(item?.unanswered_count)>0&&Number(item?.ai_trigger_event_id)>0&&String(item?.ai_processing_status)==='completed'&&!item?.ai_discarded&&Boolean(String(item?.suggested_reply||'').trim());};
+const hasParentReply=r=>{const item=window.adsReplyAttentionByJourney?.get(Number(r.id));return Number(item?.unanswered_count)>0&&!(classify(r)==='awaiting'&&Number(item.ai_trigger_event_id)>0);};
+const hasReadyFollowup=r=>{const item=window.adsReplyAttentionByJourney?.get(Number(r.id));return classify(r)!=='awaiting'&&Number(item?.unanswered_count)>0&&Number(item?.ai_trigger_event_id)>0&&String(item?.ai_processing_status)==='completed'&&!item?.ai_discarded&&Boolean(String(item?.suggested_reply||'').trim());};
 function renderList(){
 const priority={due:0,scheduled:1,awaiting:2};
 const locationOf=r=>{const f=typeof franchises!=='undefined'?franchises.find(f=>Number(f.id)===Number(r.franchise_id)):null;return String(f?(f.location||f.name||f.branch_name):'Franchise #'+r.franchise_id).trim();};
@@ -130,8 +131,8 @@ const divider=location.toLocaleLowerCase()===lastLocation.toLocaleLowerCase()?''
 lastLocation=location;
 const lockedLabel=lockLabel(r);
 const status=classify(r),needsReply=hasParentReply(r),followupReady=hasReadyFollowup(r),label=followupReady?'Follow-up Ready':needsReply?'Parent Reply Needed':status==='due'?'Due now':status==='scheduled'?'Scheduled':'Awaiting Reply';
-const nextLabel=followupReady?'Review Follow-up':needsReply?'Reply to Parent':status==='awaiting'?'Reply deadline':'Follow Up With Parent';
-return divider+'<div class="reengagement-item journey-card reengagement-card '+(status==='due'?'urgent':'')+'" data-re-id="'+e(r.id)+'" role="button" tabindex="0"><div class="card-top"><strong>'+e(recordName(r)||'Journey #'+r.id)+'</strong>'+(lockedLabel?'<span class="re-card-lock">🔒 '+e(lockedLabel)+'</span>':'')+'<span class="priority '+(status==='due'?'overdue':status==='scheduled'?'upcoming':'waiting-parent')+'">'+label+'</span></div><p>'+e(location)+' · Re-engagement</p><div class="card-next"><span>'+nextLabel+'</span><time>'+e(date(r.next_action_at))+'</time></div></div>';
+const nextLabel=followupReady?'Review Follow-up':needsReply?'Reply to Parent':status==='awaiting'?'Dormancy deadline':'Follow Up With Parent';
+return divider+'<div class="reengagement-item journey-card reengagement-card '+(status==='due'?'urgent':'')+'" data-re-id="'+e(r.id)+'" role="button" tabindex="0"><div class="card-top"><strong>'+e(recordName(r)||'Journey #'+r.id)+'</strong>'+(lockedLabel?'<span class="re-card-lock">🔒 '+e(lockedLabel)+'</span>':'')+'<span class="priority '+(status==='due'?'overdue':status==='scheduled'?'upcoming':'waiting-parent')+'">'+label+'</span></div><p>'+e(location)+' · Re-engagement</p><div class="card-next"><span>'+nextLabel+'</span><time>'+e(date(status==='awaiting'?dormancyDeadline(r):r.next_action_at))+'</time></div></div>';
 }).join('');hydrateQueueNames();
 }
 /*   Allow global Journey Search to open an active Stage 1B record directly*/
@@ -162,17 +163,18 @@ const journey=data.journey||{};
 if(journey.current_status==='follow_up_sent'){
 const strips=detail.querySelectorAll('.re-status-strip span');
 if(strips[1])strips[1].innerHTML='<small>CURRENT STATUS</small>Awaiting Parent Reply';
-if(strips[2])strips[2].innerHTML='<small>NEXT STEP</small>Wait for Parent';
+if(strips[2])strips[2].innerHTML='<small>NEXT STEP</small>Wait for Parent · Dormancy';
 const title=detail.querySelector('.re-action-card h3'),description=detail.querySelector('.re-action-card > p');
 if(title)title.textContent='Waiting for Parent Reply';
-if(description)description.textContent='Follow-up sent. Parent reply deadline '+date(journey.next_action_at);
+if(description)description.textContent='Follow-up sent. Dormancy deadline '+date(dormancyDeadline(journey));
 const dock=detail.querySelector('[data-re-send-shortcut]');
 if(dock){dock.disabled=true;dock.hidden=true;}
 }
 return events.length>oldEventCount;
 }
 /*   Shared reply attention stays visible while Stage 1B manages follow-ups. */
-let updateOpenStage1BAi=null;
+let updateOpenStage1BAi=null,updateOpenStage1BPost=null;
+setInterval(()=>{if(!modal.hidden&&!detail.hidden)updateOpenStage1BPost?.();},1000);
 window.addEventListener('ads-reply-attention-changed',()=>{if(!modal.hidden&&!detail.hidden)updateOpenStage1BAi?.();});
 const reAiStyle=document.createElement('style');
 reAiStyle.textContent='.re-ai-draft{max-width:92%;margin:12px 10px 16px auto;padding:14px 15px;background:#ecf5ef;border:2px solid #82b59c;border-radius:13px;color:#254d3d;box-sizing:border-box;font-size:12px;line-height:1.6}.re-ai-draft strong{display:block;font-size:11px;padding-bottom:8px;margin-bottom:9px;border-bottom:1px solid #c7dcd0}.re-ai-draft p{margin:0 0 9px;white-space:pre-wrap}.re-ai-draft textarea{box-sizing:border-box;width:100%;min-height:110px;padding:9px;border:1px solid #91b6a1;border-radius:7px;font:inherit;resize:vertical}.re-ai-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:9px}.re-ai-actions button{background:#fff;border:1px solid #a7c8b5;border-radius:7px;padding:7px 12px;font-weight:700;color:#275443;cursor:pointer}.re-ai-actions button[data-re-ai-action=post],.re-ai-actions button[data-re-ai-action=confirm]{background:#168354;border-color:#168354;color:white}.re-ai-actions button[data-re-ai-action=delete]{border-color:#d9a1a1;color:#a34545}.re-ai-actions button:disabled{opacity:.5;cursor:default}.re-ai-notice{font-size:11px;color:#476757;margin-top:6px}';
@@ -189,13 +191,18 @@ try{
 const response=await fetch(API+'/ad_journey_detail?journey_id='+id,{headers:auth});
 const data=await response.json().catch(()=>({}));
 if(!response.ok)throw Error(data.message||'Unable to load journey');
-const inquiry=data.inquiry||{},journey=data.journey||record;
+const inquiry=data.inquiry||{},journey=data.journey||record;record=journey;
 const name=inquiry.facebook_name||inquiry.parent_name||'Journey #'+id,location=typeof franchises!=='undefined'?(franchises.find(f=>Number(f.id)===Number(record.franchise_id))||{}):{};
 const branch=location.location||location.name||location.branch_name||'Franchise #'+record.franchise_id;
 const events=Array.isArray(data.ad_journey_events)?data.ad_journey_events:[];
 const history=historyMarkup(events);
-detail.innerHTML='<div class="re-journey-header"><div><small>PARENT JOURNEY</small><h2>'+e(name)+'</h2><p>'+e(branch)+' · Facebook: '+e(name)+'</p></div><div class="re-header-controls"><span id="reLockStatus" class="re-header-lock" role="status">Checking control…</span><button class="secondary-button" type="button" data-re-back>← Back</button></div></div><div class="re-journey-content"><section class="re-journey-actions"><div class="re-status-strip"><span><small>JOURNEY STAGE</small>Re-engagement</span><span><small>CURRENT STATUS</small>'+e(classify(record)==='due'?'Follow-up Due':classify(record)==='awaiting'?'Awaiting Parent Reply':'Scheduled')+'</span><span><small>NEXT STEP</small>'+e(classify(record)==='awaiting'?'Wait for Parent':'Message Parent')+'</span></div><div class="re-action-card"><small>NEXT STEP</small><h3>Follow-up with Parent</h3><p>'+e(classify(record)==='scheduled'?'Follow-up scheduled for '+date(record.next_action_at):classify(record)==='awaiting'?'Follow-up already sent. Waiting for a reply.':'Follow-up due '+date(record.next_action_at))+'</p><label class="re-followup-label" for="reFollowupNote">MESSAGE SENT / FOLLOW-UP NOTES</label><textarea id="reFollowupNote" class="re-followup-note" placeholder="Enter the follow-up message sent to the parent…" required></textarea><p id="reSendStatus" class="re-send-status" role="status"></p></div><form id="reEnrollForm" class="re-stage1b-enroll-form" hidden><label for="reEnrollNote">ENROLLMENT NOTE</label><textarea id="reEnrollNote" rows="2" placeholder="Optional enrollment details"></textarea><div class="re-stage1b-enroll-actions"><button type="button" data-re-enroll-cancel>Back</button><button type="submit">Confirm Enrolled</button></div><p id="reEnrollStatus" role="status"></p></form><div class="re-parent-form-bar"><strong>Parent Form Link</strong><span id="reParentFormTypeLabel">Checking branch…</span><button type="button" id="reParentFormLink">Create Link</button></div><div class="re-action-dock"><button type="button" data-re-reactivate disabled>Reactivate</button><button type="button" data-re-send-shortcut>Sent To Parent</button><button type="button" data-re-enroll disabled>Enroll</button></div></section><section class="re-journey-middle"><div class="re-view-tabs"><button class="selected" type="button" data-re-view="conversation">Conversation</button><button type="button" data-re-view="history">History</button></div><div class="re-view-body" id="reConversation"><div class="reengagement-empty">Loading conversation…</div></div><div class="re-view-body" id="reHistory" hidden>'+ (history||'<div class="reengagement-empty">No journey history.</div>')+'</div><form id="reSendForm" class="re-send-form"><label for="reMessageText">REPLY TO PARENT</label><textarea id="reMessageText" placeholder="Write your reply…" required></textarea><button type="submit">Send Message to Parent</button></form></section></div>';
+detail.innerHTML='<div class="re-journey-header"><div><small>PARENT JOURNEY</small><h2>'+e(name)+'</h2><p>'+e(branch)+' · Facebook: '+e(name)+'</p></div><div class="re-header-controls"><span id="reLockStatus" class="re-header-lock" role="status">Checking control…</span><button class="secondary-button" type="button" data-re-back>← Back</button></div></div><div class="re-journey-content"><section class="re-journey-actions"><div class="re-status-strip"><span><small>JOURNEY STAGE</small>Re-engagement</span><span><small>CURRENT STATUS</small>'+e(classify(record)==='due'?'Follow-up Due':classify(record)==='awaiting'?'Awaiting Parent Reply':'Scheduled')+'</span><span><small>NEXT STEP</small>'+e(classify(record)==='awaiting'?'Wait for Parent · Dormancy':'Message Parent')+'</span></div><div class="re-action-card"><small>NEXT STEP</small><h3>Follow-up with Parent</h3><p>'+e(classify(record)==='scheduled'?'Follow-up scheduled for '+date(record.next_action_at):classify(record)==='awaiting'?'Follow-up sent. Dormancy deadline '+date(dormancyDeadline(record)):'Follow-up due '+date(record.next_action_at))+'</p><label class="re-followup-label" for="reFollowupNote">MESSAGE SENT / FOLLOW-UP NOTES</label><textarea id="reFollowupNote" class="re-followup-note" placeholder="Enter the follow-up message sent to the parent…" required></textarea><p id="reSendStatus" class="re-send-status" role="status"></p></div><form id="reEnrollForm" class="re-stage1b-enroll-form" hidden><label for="reEnrollNote">ENROLLMENT NOTE</label><textarea id="reEnrollNote" rows="2" placeholder="Optional enrollment details"></textarea><div class="re-stage1b-enroll-actions"><button type="button" data-re-enroll-cancel>Back</button><button type="submit">Confirm Enrolled</button></div><p id="reEnrollStatus" role="status"></p></form><div class="re-parent-form-bar"><strong>Parent Form Link</strong><span id="reParentFormTypeLabel">Checking branch…</span><button type="button" id="reParentFormLink">Create Link</button></div><div class="re-action-dock"><button type="button" data-re-reactivate disabled>Reactivate</button><button type="button" data-re-send-shortcut>Sent To Parent</button><button type="button" data-re-enroll disabled>Enroll</button></div></section><section class="re-journey-middle"><div class="re-view-tabs"><button class="selected" type="button" data-re-view="conversation">Conversation</button><button type="button" data-re-view="history">History</button></div><div class="re-view-body" id="reConversation"><div class="reengagement-empty">Loading conversation…</div></div><div class="re-view-body" id="reHistory" hidden>'+ (history||'<div class="reengagement-empty">No journey history.</div>')+'</div><form id="reSendForm" class="re-send-form"><label for="reMessageText">REPLY TO PARENT</label><textarea id="reMessageText" placeholder="Write your reply…" required></textarea><button type="submit">Send Message to Parent</button></form></section></div>';
 const back=detail.querySelector('[data-re-back]'),send=detail.querySelector('#reSendForm');
+send.querySelector('[type=submit]').textContent='Copy';send.querySelector('[type=submit]').disabled=true;
+let latestParentAt=0,followupRecorded=classify(journey)==='awaiting'||Number(journey.stage1b_followup1_sent_at)>0||Number(journey.stage1b_followup2_sent_at)>0,manualSending=false;
+const canPost=()=>{const now=Date.now();return !followupRecorded&&/^\d+$/.test(String(inquiry.facebook_sender_id||'').trim())&&latestParentAt>0&&latestParentAt<=now&&now<latestParentAt+86400000;};
+function refreshPost(){if(Number(detail.dataset.journeyId)!==id||!send.isConnected)return;const allowed=canPost();detail.querySelectorAll('[data-re-ai-action="post"]').forEach(button=>{button.hidden=!allowed;button.style.display=allowed?'':'none';});const btn=send.querySelector('[type=submit]');if(btn){btn.textContent=allowed?'Post':'Copy';btn.disabled=manualSending||!lockOwned||lockId!==id;}send.hidden=followupRecorded;send.style.display=followupRecorded?'none':'';}
+updateOpenStage1BPost=refreshPost;
 if(classify(record)==='awaiting')detail.querySelector('[data-re-send-shortcut]').hidden=true;
 /*   The private form link is prepared as a draft in the Conversation composer. */
 const reFormButton=detail.querySelector('#reParentFormLink');
@@ -221,7 +228,7 @@ status.textContent='Form link ready in the Conversation reply box. Review before
 }catch(error){status.textContent=String(error.message||'Could not create the form link.');}
 finally{reFormButton.disabled=false;}
 });
-detail.dataset.journeyId=String(id);
+detail.dataset.journeyId=String(id);refreshPost();
 const aiConversation=detail.querySelector('#reConversation');
 let aiState={turnId:0,text:'',editing:false,posting:false,busy:false,notice:''};
 const hiddenAiTurns=new Set();
@@ -237,11 +244,11 @@ try{const url=new URL(raw);return url.protocol==='https:'&&url.hostname==='forms
 function aiMessageForSending(text,item){const message=String(text||'').trim(),url=aiParentFormUrl(item);return url&&!message.includes(url)?message+'\n\n'+url:message;}
 /*   Stage 1B follow-up drafts are proactive outreach, not unanswered parent messages.*/
 const isStage1bFollowupAttention=item=>Number(item?.ai_trigger_event_id)>0;
-function aiIsCurrent(item){return item&&Number(item.unanswered_count)>0&&!item.ai_discarded&&Number(item.ai_turn_id)>0&&(isStage1bFollowupAttention(item)||Number(item.ai_trigger_message_id)===Number(item.last_parent_message_id))&&item.ai_processing_status==='completed'&&String(item.suggested_reply||'').trim()&&!hiddenAiTurns.has(Number(item.ai_turn_id));}
+function aiIsCurrent(item){return item&&!(followupRecorded&&isStage1bFollowupAttention(item))&&Number(item.unanswered_count)>0&&!item.ai_discarded&&Number(item.ai_turn_id)>0&&(isStage1bFollowupAttention(item)||Number(item.ai_trigger_message_id)===Number(item.last_parent_message_id))&&item.ai_processing_status==='completed'&&String(item.suggested_reply||'').trim()&&!hiddenAiTurns.has(Number(item.ai_turn_id));}
 function showAiDraft(){
 if(!aiConversation.isConnected||Number(detail.dataset.journeyId)!==id)return;
 aiConversation.querySelector('.re-ai-draft')?.remove();
-const item=currentAiAttention();if(!item||Number(item.unanswered_count)<1||sentAiKeys.has(Number(item.ai_turn_id)+':'+Number(item.last_parent_message_id))||(!isStage1bFollowupAttention(item)&&Number(item.last_parent_at)>0&&latestOutgoingAt>=Number(item.last_parent_at)))return;
+const item=currentAiAttention();if(!item||(followupRecorded&&isStage1bFollowupAttention(item))||Number(item.unanswered_count)<1||sentAiKeys.has(Number(item.ai_turn_id)+':'+Number(item.last_parent_message_id))||(!isStage1bFollowupAttention(item)&&Number(item.last_parent_at)>0&&latestOutgoingAt>=Number(item.last_parent_at)))return;
 const active=aiIsCurrent(item),turnId=Number(item.ai_turn_id)||0;
 if(active&&aiState.turnId!==turnId)aiState={turnId,text:String(item.suggested_reply).trim(),editing:false,posting:false,busy:false,notice:''};
 const bubble=document.createElement('div');bubble.className='re-ai-draft';
@@ -254,7 +261,7 @@ const formUrl=aiParentFormUrl(item);
 if(formUrl&&!aiState.text.includes(formUrl)){const form=document.createElement('div');form.className='re-ai-form-link';form.style.overflowWrap='anywhere';const link=document.createElement('a');link.href=formUrl;link.textContent=formUrl;link.target='_blank';link.rel='noopener noreferrer';form.appendChild(link);bubble.appendChild(form);}
 const actions=document.createElement('div');actions.className='re-ai-actions';
 const labels=[['edit',aiState.editing?'Done Editing':'Edit'],['delete','Delete'],['copy','Copy'],['post','Post']];
-labels.forEach(([key,label])=>{const control=document.createElement('button');control.type='button';control.dataset.reAiAction=key;control.textContent=label;control.disabled=aiState.busy||!lockOwned||lockId!==id;actions.appendChild(control);});
+labels.forEach(([key,label])=>{const control=document.createElement('button');control.type='button';control.dataset.reAiAction=key;control.textContent=label;control.disabled=aiState.busy||!lockOwned||lockId!==id;control.hidden=key==='post'&&!canPost();if(control.hidden)control.style.display='none';actions.appendChild(control);});
 bubble.appendChild(actions);
 }
 if(aiState.notice){const notice=document.createElement('div');notice.className='re-ai-notice';notice.textContent=aiState.notice;bubble.appendChild(notice);}
@@ -280,7 +287,9 @@ hiddenAiTurns.add(turnId);aiState={turnId:0,text:'',editing:false,posting:false,
 }
 if(action==='copy'||action==='post'){
 const message=aiMessageForSending(aiState.text,item);if(!message)throw Error('Write a reply before sending.');
+if(action==='post'&&!canPost()){aiState.busy=false;showAiDraft();refreshPost();return;}
 if(action==='post'&&!await confirmAiPost()){aiState.busy=false;showAiDraft();return;}
+if(action==='post'&&!canPost()){aiState.busy=false;showAiDraft();refreshPost();return;}
 if(action==='copy'){
 try{if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable.');await navigator.clipboard.writeText(message);}
 catch(error){aiState.busy=false;aiState.notice='Clipboard unavailable. Nothing was recorded.';showAiDraft();return;}
@@ -294,6 +303,7 @@ const payload=action==='copy'?{ad_journey_id:id,ad_inquiry_id:Number(journey.ad_
 const response=await fetch(API+'/'+endpoint,{method:'POST',headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify(payload)});
 const data=await response.json().catch(()=>({})),saved=action==='copy'?data.message:data.outgoing_message;
 if(!response.ok||data.success===false||!saved?.id||(action==='post'&&!String(saved.message_id||'').trim()))throw Error(typeof data.message==='string'?data.message:(data.error?.message||data.error||'Outgoing message was not confirmed.'));
+if(isStage1bFollowupAttention(item)){followupRecorded=true;refreshPost();await refreshHistoryAfterSend(id,auth,events.length).catch(()=>false);}
 hiddenAiTurns.add(turnId);sentAiKeys.add(turnId+':'+Number(item.last_parent_message_id));aiState={turnId:0,text:'',editing:false,posting:false,busy:false,notice:''};
 window.dispatchEvent(new Event('ads-reply-attention-refresh-request'));await loadConversation();await refresh();if(typeof loadBoard==='function')loadBoard();return;
 }
@@ -367,23 +377,31 @@ const target=detail.querySelector('#reConversation'),inquiryId=Number(journey.ad
 if(!inquiryId){target.innerHTML='<div class="reengagement-empty">No inquiry linked.</div>';return;}
 try{const res=await fetch(API+'/ad_messenger_conversation?ad_inquiry_id='+inquiryId,{headers:auth});if(!res.ok)throw Error('Conversation unavailable');
 const json=await res.json(),raw=Array.isArray(json.messages)?json.messages:(json.messages?.items||json.messages?.records||[]);
+latestParentAt=raw.filter(m=>m.direction==='inbound'||m.direction==='incoming').reduce((max,m)=>Math.max(max,Number(m.message_timestamp)||0),0);refreshPost();
 latestOutgoingAt=raw.filter(m=>m.direction==='outbound'||m.direction==='outgoing').reduce((max,m)=>Math.max(max,Number(m.message_timestamp||m.created_at)||0),0);
 target.innerHTML=raw.length?raw.slice().sort((a,b)=>Number(a.message_timestamp||a.created_at)-Number(b.message_timestamp||b.created_at)).map(m=>'<div class="re-message '+(m.direction==='outbound'||m.direction==='outgoing'?'outgoing':'incoming')+'"><div>'+e(m.message_text||'')+'<small>'+e(date(m.message_timestamp||m.created_at))+'</small></div></div>').join(''):'<div class="reengagement-empty">No Messenger messages recorded for this inquiry yet.</div>';showAiDraft();target.scrollTop=target.scrollHeight;
-}catch(error){target.innerHTML='<div class="reengagement-empty">'+e(error.message)+'</div>';}
+}catch(error){latestParentAt=0;refreshPost();target.innerHTML='<div class="reengagement-empty">'+e(error.message)+'</div>';}
 }
 await loadConversation();
 send.addEventListener('submit',async ev=>{
-ev.preventDefault();const text=detail.querySelector('#reMessageText').value.trim(),status=detail.querySelector('#reSendStatus'),submit=send.querySelector('[type=submit]');
-if(!text)return;
+ev.preventDefault();const text=detail.querySelector('#reMessageText').value.trim(),status=detail.querySelector('#reSendStatus');
+if(!text||manualSending||followupRecorded)return;
 if(!lockOwned||lockId!==id){status.textContent='Record is locked — you cannot send.';return;}
-if(!window.confirm('Send this message to the parent on Messenger?'))return;
-submit.disabled=true;status.textContent='Sending message…';
+const action=canPost()?'post':'copy';
+if(action==='post'&&!window.confirm('Send this message to the parent on Messenger?'))return;
+if(action==='post'&&!canPost()){refreshPost();return;}
+const inquiryId=Number(journey.ad_inquiry_id||record.ad_inquiry_id);
+manualSending=true;refreshPost();status.textContent=action==='post'?'Sending message…':'Copying message…';
 try{
-const res=await fetch(API+'/ad_messenger_send',{method:'POST',headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify({journey_id:id,message_text:text})});
-const result=await res.json().catch(()=>({}));if(!res.ok||result.success===false||result.error||result.code)throw Error(result.message||result.error||'Message could not be sent');
-status.textContent='Message sent.';send.reset();
-await loadConversation();await refresh();if(typeof loadBoard==='function')loadBoard();
-}catch(error){status.textContent=error.message||'Could not send message.';}finally{submit.disabled=false;}
+if(action==='copy'){if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable.');await navigator.clipboard.writeText(text);}
+const endpoint=action==='post'?'ad_messenger_send':'ad_reply_record_sent';
+const payload=action==='post'?{journey_id:id,message_text:text}:{ad_journey_id:id,ad_inquiry_id:inquiryId,response_text:text,question_id:0,language:'english',reply_source:'admin_composed'};
+const res=await fetch(API+'/'+endpoint,{method:'POST',headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify(payload)});
+const result=await res.json().catch(()=>({})),saved=action==='post'?result.outgoing_message:result.message;
+if(!res.ok||result.success===false||!saved?.id||(action==='post'&&!String(saved.message_id||'').trim()))throw Error(typeof result.message==='string'?result.message:(result.error?.message||result.error||'Message could not be recorded.'));
+followupRecorded=true;refreshPost();status.textContent=action==='post'?'Message sent.':'Message copied and recorded.';send.reset();
+await refreshHistoryAfterSend(id,auth,events.length).catch(()=>false);await loadConversation();await refresh();if(typeof loadBoard==='function')loadBoard();
+}catch(error){status.textContent=action==='copy'?'Check clipboard and message recording: '+(error.message||'Could not copy.'):'Send not confirmed. Check Messenger before retrying. '+(error.message||'');}finally{manualSending=false;refreshPost();}
 });
 }catch(error){detail.innerHTML='<div class="reengagement-empty">'+e(error.message)+'</div><button type="button" id="reBackFallback">← Back</button>';detail.querySelector('#reBackFallback').addEventListener('click',closeStage1BToBoard);}
 }
