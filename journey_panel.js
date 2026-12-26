@@ -875,7 +875,8 @@ function initJourneyPanel(){
     const row=document.createElement('div');row.className='journey-message-row outgoing ai-draft-row';row.dataset.aiTurnId=String(attention.ai_turn_id||0);
     const bubble=document.createElement('div');bubble.className='journey-message-bubble ai-draft-bubble';
     if(waiting&&aiBirdStages.has(panel.dataset.stage)&&!attention.ai_discarded&&['pending','processing'].includes(String(attention.ai_processing_status||'pending'))){const bird=aiBusyOverlay.querySelector('.journey-ai-bird-stage')?.cloneNode(true);if(bird){bird.classList.add('ai-draft-bird');bubble.appendChild(bird);}}
-    const title=document.createElement('div');title.className='ai-draft-title';title.textContent=waiting?(attention.ai_discarded?'AI suggestion deleted · Parent still needs a reply':attention.local_first_message?'Luna–Terra · Preparing your suggested reply…':'Luna–Terra · Preparing updated suggestion…'):'✦ Luna–Terra Suggested Reply · NOT SENT';bubble.appendChild(title);
+    const aiFailed=String(attention.ai_processing_status||'').toLowerCase()==='failed';
+    const title=document.createElement('div');title.className='ai-draft-title';title.textContent=waiting?(attention.ai_discarded?'AI suggestion deleted · Parent still needs a reply':aiFailed?'Luna–Terra · Unable to prepare suggestion':attention.local_first_message?'Luna–Terra · Preparing your suggested reply…':'Luna–Terra · Preparing updated suggestion…'):'✦ Luna–Terra Suggested Reply · NOT SENT';bubble.appendChild(title);
     if(!waiting){
       const id=Number(attention.ai_turn_id)||0;
       if(inlineAiDraft.turnId!==id)inlineAiDraft={turnId:id,text:String(attention.suggested_reply||'').trim(),editing:false,posting:false,busy:false,notice:''};
@@ -888,7 +889,7 @@ function initJourneyPanel(){
       buttons.forEach(([action,label])=>{const button=document.createElement('button');button.type='button';button.dataset.inlineAiAction=action;button.textContent=label;button.disabled=inlineAiDraft.busy;button.hidden=action==='post'&&!canPostToMessenger();if(button.hidden)button.style.display='none';actions.appendChild(button);});
       bubble.appendChild(actions);
     }
-    const status=document.createElement('div');status.className='ai-draft-status';status.setAttribute('role','status');status.textContent=waiting?'':inlineAiDraft.notice;bubble.appendChild(status);row.appendChild(bubble);return row;
+    const status=document.createElement('div');status.className='ai-draft-status';status.setAttribute('role','status');status.textContent=waiting?(aiFailed&&!attention.ai_discarded?'Parent still needs a reply. Use Manual reply below.':''):inlineAiDraft.notice;bubble.appendChild(status);row.appendChild(bubble);return row;
   }
   function refreshInlineAiRow(){const old=conversationList.querySelector('.ai-draft-row:not(.appointment-draft-row)');const attention=currentInlineAttention();if(!old||!attention)return;const waiting=!currentAiSuggestion(attention);old.replaceWith(inlineAiRow(attention,waiting));}
   function inlineAiNotice(message){inlineAiDraft.notice=String(message||'');const status=conversationList.querySelector('.ai-draft-row:not(.appointment-draft-row) .ai-draft-status');if(status)status.textContent=inlineAiDraft.notice;}
@@ -1090,7 +1091,7 @@ function initJourneyPanel(){
         ...(activeAppointmentDraft()?[{kind:'appointment-draft',item:appointmentDraft,timestamp:Math.max(Number(stage2State?.scheduleRecordedAt)||0,...messages.map(m=>Number(m.message_timestamp||m.created_at)||0),...forms.map(f=>Number(f.submitted_at||f.created_at)||0))+2}]:[]),
         ...(stage4ManualDraftRow()?[{kind:'stage4-draft',item:stage4Draft,timestamp:Math.max(...messages.map(m=>Number(m.message_timestamp||m.created_at)||0),...forms.map(f=>Number(f.submitted_at||f.created_at)||0),0)+3}]:[])
       ].sort((a,b)=>a.timestamp-b.timestamp);
-      const fingerprint=JSON.stringify(timeline.map(({kind,item,timestamp})=>kind==='form'?[kind,item.id,item.status,timestamp]:kind==='ai'||kind==='ai-waiting'||kind==='ai-local-pending'?[kind,item.ai_turn_id,item.last_parent_message_id,item.ai_trigger_message_id,item.ai_trigger_event_id,aiParentFormUrl(item),item.suggested_reply,item.ai_discarded,timestamp]:kind==='appointment-draft'?[kind,item.journeyId,item.scheduledAt,timestamp]:kind==='stage4-draft'?[kind,item.journeyId,item.number,item.dueAt,timestamp]:[kind,item.id,item.message_id,item.message_text,item.direction,timestamp]));
+      const fingerprint=JSON.stringify(timeline.map(({kind,item,timestamp})=>kind==='form'?[kind,item.id,item.status,timestamp]:kind==='ai'||kind==='ai-waiting'||kind==='ai-local-pending'?[kind,item.ai_turn_id,item.last_parent_message_id,item.ai_trigger_message_id,item.ai_trigger_event_id,aiParentFormUrl(item),item.suggested_reply,item.ai_discarded,item.ai_processing_status,timestamp]:kind==='appointment-draft'?[kind,item.journeyId,item.scheduledAt,timestamp]:kind==='stage4-draft'?[kind,item.journeyId,item.number,item.dueAt,timestamp]:[kind,item.id,item.message_id,item.message_text,item.direction,timestamp]));
       if(fingerprint===conversationFingerprint){showNewlySavedConversationMessage();return;}
       conversationFingerprint=fingerprint;
       if(!timeline.length){conversationNotice('No conversation messages or parent forms recorded yet.');return;}
