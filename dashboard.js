@@ -37,7 +37,7 @@ let boardJourneys=[];
 let enrollmentSummary=null;
 let enrollmentSummaryRequest=0;
 let franchiseJourneyStats=new Map();
-let replyAttentionByJourney=new Map(),replyAttentionBusy=false,replyAttentionSignature='',replyAttentionFailureLogged=false;
+let replyAttentionByJourney=new Map(),replyAttentionBusy=false,replyAttentionSignature='',replyAttentionFailureLogged=false,replyAttentionReady=false;
 let needsClassificationByJourney=new Map(),classificationCache=new Map(),classificationRequest=0;
 window.adsReplyAttentionByJourney=replyAttentionByJourney;
 let currentEventId=null;
@@ -141,8 +141,8 @@ async function checkNewMessengerInquiries(){
       const status=String(journey.current_status||'').toLowerCase(),nextAt=Number(journey.next_action_at)||0;
       return status!=='enrolled'||!nextAt||nextAt>Date.now();
     });
-    const knownIds=new Set(boardJourneys.map(journey=>Number(journey.id)));
-    if(!journeys.some(journey=>!knownIds.has(Number(journey.id))))return;
+    const signature=rows=>JSON.stringify(rows.map(j=>[Number(j.id),j.current_stage,j.current_status,j.next_action_at,j.next_action_type,j.stage1b_followup1_sent_at,j.stage1b_followup2_sent_at,j.last_parent_at,j.last_parent_message_at,j.is_dormant,j.is_closed]).sort((a,b)=>a[0]-b[0]));
+    if(signature(journeys)===signature(boardJourneys))return;
     boardJourneys=journeys;
     renderBoard(boardJourneys);
     filterPopupRows(new Set(boardJourneys.map(journey=>journeyLocation(journey))));
@@ -153,7 +153,25 @@ setInterval(checkNewMessengerInquiries,10000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)void checkNewMessengerInquiries();});
 
 /*   Attention includes unanswered parent messages and generated Stage 1B follow-ups.*/
-function isObsoleteStage1bAttention(item,journey){return Boolean(item&&journey&&Number(item.ai_trigger_event_id)>0&&normalizeStage(journey.current_stage)==='inquiry-follow-up-pending'&&(String(journey.current_status)==='follow_up_sent'||Number(journey.stage1b_followup1_sent_at)>0||Number(journey.stage1b_followup2_sent_at)>0));}
+function stage1bConfirmedSentAt(journey){return Math.max(Number(journey.stage1b_followup1_sent_at)||0,Number(journey.stage1b_followup2_sent_at)||0);}
+function stage1bLatestKnownParentAt(journey,item){return Math.max(Number(journey.last_parent_at)||0,Number(journey.last_parent_message_at)||0,Number(item?.last_parent_at)||0);}
+function isObsoleteStage1bAttention(item,journey){
+  if(!item||!journey||!(Number(item.ai_trigger_event_id)>0)||normalizeStage(journey.current_stage)!=='inquiry-follow-up-pending')return false;
+  const sentAt=stage1bConfirmedSentAt(journey);
+  if(sentAt>0&&stage1bLatestKnownParentAt(journey,item)>=sentAt)return false;
+  return String(journey.current_status)==='follow_up_sent'||sentAt>0;
+}
+/* Confirmed follow-ups waiting for a parent are tracked by Xano, not the working board. */
+function isWaitingAfterConfirmedStage1bSend(journey){
+  if(!replyAttentionReady||normalizeStage(journey.current_stage)!=='inquiry-follow-up-pending'||String(journey.current_status).toLowerCase()!=='follow_up_sent')return false;
+  const sentAt=stage1bConfirmedSentAt(journey);
+  if(!sentAt)return false;
+  const item=replyAttentionByJourney.get(Number(journey.id));
+  if(stage1bLatestKnownParentAt(journey,item)>=sentAt)return false;
+  if(item&&!isObsoleteStage1bAttention(item,journey))return false;
+  return true;
+}
+function visibleWorkingJourneys(journeys){return journeys.filter(journey=>!isWaitingAfterConfirmedStage1bSend(journey));}
 function resolvedAttentionStage(item){const journey=boardJourneys.find(row=>Number(row.id)===Number(item.ad_journey_id));return journey&&!isObsoleteStage1bAttention(item,journey)?normalizeStage(journey.current_stage):null;}
 function isStage1bFollowupAttention(item){return Number(item?.ai_trigger_event_id)>0&&resolvedAttentionStage(item)==='inquiry-follow-up-pending';}
 function attentionCardLabel(item){const count=Number(item?.unanswered_count)||0;return isStage1bFollowupAttention(item)?'● FOLLOW-UP READY':'● PARENT REPLY NEEDED'+(count>1?' · '+count+' MESSAGES':'');}
@@ -220,8 +238,10 @@ async function refreshReplyAttention(){
     const updated=new Map();
     data.replies.forEach(item=>{const id=Number(item.ad_journey_id)||0;if(id&&Number(item.franchise_id)>0)updated.set(id,item);});
     const nextSignature=JSON.stringify([...updated.entries()]);
-    replyAttentionByJourney=updated;window.adsReplyAttentionByJourney=updated;
-    renderStageReplyAttention();renderCardReplyAttention();
+    const before=visibleWorkingJourneys(boardJourneys).map(j=>Number(j.id)).join(',');
+    replyAttentionByJourney=updated;window.adsReplyAttentionByJourney=updated;replyAttentionReady=true;
+    const after=visibleWorkingJourneys(boardJourneys).map(j=>Number(j.id)).join(',');
+    if(before!==after)renderBoard(boardJourneys);else{renderStageReplyAttention();renderCardReplyAttention();}
     if(nextSignature!==replyAttentionSignature){replyAttentionSignature=nextSignature;window.dispatchEvent(new CustomEvent('ads-reply-attention-changed',{detail:{journeyIds:[...updated.keys()]}}));}
     replyAttentionFailureLogged=false;
   }catch(error){if(!replyAttentionFailureLogged){console.warn('Parent reply attention unavailable:',error);replyAttentionFailureLogged=true;}}
@@ -299,6 +319,7 @@ function setupBoardSortControls(){
 }
 setupBoardSortControls();
 function renderBoard(journeys){
+  journeys=visibleWorkingJourneys(journeys);
   const grouped=new Map(),desiredIds=new Set(journeys.map(journey=>String(journey.id)));
   journeys.forEach(journey=>{const stage=normalizeStage(journey.current_stage);if(!grouped.has(stage))grouped.set(stage,[]);grouped.get(stage).push(journey);});
   document.querySelectorAll('.journey-card[data-journey-id]').forEach(card=>{if(!desiredIds.has(card.dataset.journeyId))card.remove();});
@@ -403,7 +424,7 @@ function nextTimeText(journey){if(normalizeStage(journey.current_stage)==='follo
 function isWaitingParent(journey){const status=String(journey.current_status||'').toLowerCase();const action=String(journey.next_action_type||'').toLowerCase();return status.includes('parent')||status.includes('decid')||status.includes('thinking')||action==='wait_parent'||action==='waiting_parent';}
 function badgeClassFor(status){const value=String(status||'').toLowerCase();if(value==='enrolled')return'enrolled';if(value.includes('waiting')||value.includes('pending'))return'waiting';return'quiet';}
 function badgeTextFor(status){return titleCase(status||'Active');}
-function updateSummaryCounts(){const visible=boardJourneys;const scheduled=visible.filter(journey=>normalizeStage(journey.current_stage)==='scheduled').length;const franchiseUpdate=visible.filter(journey=>normalizeStage(journey.current_stage)==='awaiting-outcome').length;const followUp=visible.filter(journey=>{if(normalizeStage(journey.current_stage)!=='followup')return false;const due=Number(journey.next_action_at)||0;const action=String(journey.next_action_type||'').toLowerCase();return action==='follow_up_parent'&&due>0&&due<=Date.now();}).length;const enrollment=visible.filter(journey=>normalizeStage(journey.current_stage)==='enrollment').length;const reengagement=visible.filter(journey=>normalizeStage(journey.current_stage)==='inquiry-follow-up-pending').length;const summary=document.querySelectorAll('.summary-value');const active=document.getElementById('summaryActive'),reCount=document.getElementById('summaryReengagement');if(active)active.textContent=visible.length-reengagement;if(reCount)reCount.textContent=reengagement;if(summary[2])summary[2].textContent=scheduled;if(summary[3])summary[3].textContent=franchiseUpdate;if(summary[4])summary[4].textContent=followUp;if(summary[5])summary[5].textContent=enrollment;}
+function updateSummaryCounts(){const visible=visibleWorkingJourneys(boardJourneys);const scheduled=visible.filter(journey=>normalizeStage(journey.current_stage)==='scheduled').length;const franchiseUpdate=visible.filter(journey=>normalizeStage(journey.current_stage)==='awaiting-outcome').length;const followUp=visible.filter(journey=>{if(normalizeStage(journey.current_stage)!=='followup')return false;const due=Number(journey.next_action_at)||0;const action=String(journey.next_action_type||'').toLowerCase();return action==='follow_up_parent'&&due>0&&due<=Date.now();}).length;const enrollment=visible.filter(journey=>normalizeStage(journey.current_stage)==='enrollment').length;const reengagement=visible.filter(journey=>normalizeStage(journey.current_stage)==='inquiry-follow-up-pending').length;const summary=document.querySelectorAll('.summary-value');const active=document.getElementById('summaryActive'),reCount=document.getElementById('summaryReengagement');if(active)active.textContent=visible.length-reengagement;if(reCount)reCount.textContent=reengagement;if(summary[2])summary[2].textContent=scheduled;if(summary[3])summary[3].textContent=franchiseUpdate;if(summary[4])summary[4].textContent=followUp;if(summary[5])summary[5].textContent=enrollment;}
 function showBoardError(){clearBoard();const first=document.querySelector('[data-stage="inquiry"] .journey-column-list');if(first)first.innerHTML='<div class="filter-error">Unable to load journey board.</div>';boardJourneys=[];updateSummaryCounts();}
 function filterPopupRows(names){document.querySelectorAll('#adminActivityModal .activity-row').forEach(row=>{const location=row.querySelector('strong')?.textContent.trim();row.hidden=location?!names.has(location):false;});document.querySelectorAll('#locationPerformanceModal tbody tr').forEach(row=>{const location=row.cells[0]?.textContent.trim();row.hidden=location?!names.has(location):false;});}
 function openFilter(){closeMaintenance();franchiseFilterPanel.hidden=false;}
